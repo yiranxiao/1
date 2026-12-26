@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS bom_items (
 CREATE TABLE IF NOT EXISTS orders (
  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, customer TEXT DEFAULT '', due_date TEXT DEFAULT '',
  status TEXT NOT NULL DEFAULT '待生产' CHECK(status IN ('待生产','生产中','生产完成','已完成')),
- priority INTEGER NOT NULL DEFAULT 100, note TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+ priority INTEGER NOT NULL DEFAULT 100, note TEXT DEFAULT '', invoice_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(invoice_confirmed IN (0,1)), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS order_lines (
  id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
  product_id INTEGER NOT NULL REFERENCES products(id), product_code_snapshot TEXT NOT NULL,
@@ -81,6 +81,11 @@ def initialize(path):
         cols={r['name'] for r in c.execute('PRAGMA table_info(purchases)')}
         if 'purchase_date' not in cols:
             c.execute("ALTER TABLE purchases ADD COLUMN purchase_date TEXT DEFAULT ''")
+        order_cols={r['name'] for r in c.execute('PRAGMA table_info(orders)')}
+        if 'invoice_confirmed' not in order_cols:
+            c.execute('ALTER TABLE orders ADD COLUMN invoice_confirmed INTEGER NOT NULL DEFAULT 0')
+            # 兼容旧版：旧版“手动标记已开票”会写入一条零金额占位记录。
+            c.execute("UPDATE orders SET invoice_confirmed=1 WHERE id IN (SELECT order_id FROM invoices WHERE invoice_no='' AND amount=0 AND note='用户手动标记已开票')")
 
 
 def create_order(path, code, lines, customer='', due_date='', priority=100, note=''):
@@ -229,19 +234,25 @@ def mark_order_invoiced(path, order_id):
             raise ValueError('订单不存在')
         if not c.execute('SELECT 1 FROM shipments WHERE order_id=?',(order_id,)).fetchone():
             raise ValueError('该订单尚未发货，不能标记为已开票')
-        if c.execute("SELECT 1 FROM invoices WHERE order_id=? AND status='已开票'",(order_id,)).fetchone():
+        current=c.execute('SELECT invoice_confirmed FROM orders WHERE id=?',(order_id,)).fetchone()[0]
+        if current:
             return False
-        c.execute("INSERT INTO invoices(order_id,invoice_no,invoice_date,amount,status,note) VALUES(?, '', ?, 0, '已开票', '用户手动标记已开票')",
-                  (order_id,datetime.now().strftime('%Y-%m-%d')))
+        c.execute('UPDATE orders SET invoice_confirmed=1 WHERE id=?',(order_id,))
         return True
 
 
 def create_invoice(path, order_id, invoice_no, invoice_date, amount, note=''):
     amount=float(amount)
     if not math.isfinite(amount) or amount<=0: raise ValueError('开票金额必须是大于 0 的有效数字')
+    try:
+        datetime.strptime(invoice_date,'%Y-%m-%d')
+    except (TypeError,ValueError):
+        raise ValueError('开票日期必须使用 YYYY-MM-DD 格式')
     with connect(path) as c:
         if not c.execute('SELECT 1 FROM orders WHERE id=?',(order_id,)).fetchone():
             raise ValueError('订单不存在')
+        if not c.execute('SELECT 1 FROM shipments WHERE order_id=?',(order_id,)).fetchone():
+            raise ValueError('该订单尚未发货，不能登记发票')
         if not invoice_no.strip(): raise ValueError('发票号码不能为空')
         cur=c.execute("INSERT INTO invoices(order_id,invoice_no,invoice_date,amount,status,note) VALUES(?,?,?,?, '已开票',?)",
                       (order_id,invoice_no.strip(),invoice_date,amount,note))

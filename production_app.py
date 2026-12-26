@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """格物生产库存管理系统 - 第二阶段桌面操作界面"""
-import os, sys, logging, traceback, tkinter as tk, math
+import os, sys, shutil, logging, traceback, tkinter as tk, math
 from tkinter import ttk, messagebox, simpledialog, filedialog
 from datetime import datetime
 from production_core import initialize, connect, create_order, update_order, material_requirements, set_production_order, complete_production, receive_purchase, shipment_progress, create_shipment, create_invoice, mark_order_invoiced, backup_database, restore_database
@@ -9,6 +9,10 @@ from production_core import initialize, connect, create_order, update_order, mat
 if getattr(sys, 'frozen', False):
     USER_ROOT = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
     DATA = os.path.join(USER_ROOT, '格物生产库存管理系统')
+    LEGACY_DATA = os.path.join(USER_ROOT, '企业生产库存管理系统')
+    # 首次升级时迁移旧版本地数据，避免改名后员工看不到历史库存和订单。
+    if not os.path.exists(DATA) and os.path.isdir(LEGACY_DATA):
+        shutil.copytree(LEGACY_DATA, DATA)
 else:
     DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data_v2')
 os.makedirs(DATA, exist_ok=True)

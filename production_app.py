@@ -297,13 +297,14 @@ class App(tk.Tk):
   if not t.selection():return messagebox.showinfo('提示','请选择材料')
   v=t.item(t.selection()[0])['values'];mid=int(t.selection()[0]);qty=float(v[6])
   if qty<=0:return messagebox.showinfo('提示','当前无需采购')
-  d,e=self.dialog('生成采购单',[('采购数量','qty'),('供应商','supplier'),('预计到货日期','expected_date'),('单价','unit_price')],{'qty':qty,'supplier':v[8],'unit_price':'0'})
+  d,e=self.dialog('生成采购单',[('采购日期','purchase_date'),('采购数量','qty'),('供应商','supplier'),('预计到货日期','expected_date'),('单价','unit_price')],{'purchase_date':datetime.now().strftime('%Y-%m-%d'),'qty':qty,'supplier':v[8],'unit_price':'0'})
   def save():
    try:
-    q=float(e['qty'].get());price=float(e['unit_price'].get() or 0)
+    q=float(e['qty'].get());price=float(e['unit_price'].get() or 0);purchase_date=e['purchase_date'].get().strip()
+    datetime.strptime(purchase_date,'%Y-%m-%d')
     if q<=0 or price<0:raise ValueError('数量需大于0，单价不能为负')
     with connect(DB) as c:
-     cur=c.execute('insert into purchases(code,supplier,expected_date) values(?,?,?)',('PO-'+datetime.now().strftime('%Y%m%d%H%M%S'),e['supplier'].get(),e['expected_date'].get()))
+     cur=c.execute('insert into purchases(code,supplier,expected_date,purchase_date) values(?,?,?,?)',('PO-'+datetime.now().strftime('%Y%m%d%H%M%S%f'),e['supplier'].get(),e['expected_date'].get(),purchase_date))
      c.execute('insert into purchase_lines(purchase_id,material_id,qty_ordered,unit_price) values(?,?,?,?)',(cur.lastrowid,mid,q,price))
     d.destroy();self.requirements();messagebox.showinfo('完成','采购单已生成')
    except Exception as x:messagebox.showerror('错误',str(x),parent=d)
@@ -345,7 +346,7 @@ class App(tk.Tk):
   ttk.Button(d,text='保存采购并增加库存',command=save).pack(pady=18)
  def receive(self,t):
   if not t.selection():return messagebox.showinfo('提示','请选择采购明细')
-  line=int(t.selection()[0]);rem=float(t.item(t.selection()[0])['values'][5]);q=simpledialog.askfloat('采购入库',f'本次到货数量（最多 {rem:g}）：',minvalue=0.000001,maxvalue=rem,parent=self)
+  line=int(t.selection()[0]);rem=float(t.item(t.selection()[0])['values'][6]);q=simpledialog.askfloat('采购入库',f'本次到货数量（最多 {rem:g}）：',minvalue=0.000001,maxvalue=rem,parent=self)
   if q:
    try:receive_purchase(DB,line,q);self.purchases();messagebox.showinfo('完成','本次到货已入库，库存及在途数量已更新。')
    except Exception as x:messagebox.showerror('入库失败',str(x))

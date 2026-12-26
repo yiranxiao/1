@@ -98,7 +98,7 @@ class App(tk.Tk):
  def dashboard(self):
   f=self.clear('经营总览'); ttk.Label(f,text='经营总览',font=('Microsoft YaHei UI',18,'bold')).pack(anchor='w',padx=18,pady=16)
   with connect(DB) as c:
-   stats=[('原材料',c.execute('select count(*) from materials where active=1').fetchone()[0]),('产品',c.execute('select count(*) from products where active=1').fetchone()[0]),('未完成订单',c.execute("select count(*) from orders where status in ('待生产','生产中')").fetchone()[0]),('低库存',c.execute('select count(*) from materials where active=1 and stock<min_stock').fetchone()[0]),('待开票订单',c.execute("select count(*) from orders o where exists(select 1 from shipments s where s.order_id=o.id) and not exists(select 1 from invoices i where i.order_id=o.id)").fetchone()[0])]
+   stats=[('原材料',c.execute('select count(*) from materials where active=1').fetchone()[0]),('产品',c.execute('select count(*) from products where active=1').fetchone()[0]),('未完成订单',c.execute("select count(*) from orders where status in ('待生产','生产中')").fetchone()[0]),('低库存',c.execute('select count(*) from materials where active=1 and stock<min_stock').fetchone()[0]),('待开票订单',c.execute("select count(*) from orders o where exists(select 1 from shipments s where s.order_id=o.id) and o.invoice_confirmed=0").fetchone()[0])]
   row=ttk.Frame(f); row.pack(fill='x',padx=12)
   for k,v in stats:
    box=ttk.LabelFrame(row,text=k); box.pack(side='left',expand=True,fill='x',padx=5,pady=10); ttk.Label(box,text=str(v),font=('Microsoft YaHei UI',22,'bold')).pack(pady=18)
@@ -353,7 +353,8 @@ class App(tk.Tk):
   bar,t=self.table('发货与开票',('code','created','customer','status','invoice','invno','date','amount'),('订单编号','订单时间','客户','生产状态','开票状态','发票号码','开票日期','金额'),[145,145,130,105,90,120,105,85])
   with connect(DB) as c:
    rows=c.execute("""select o.id,o.code,o.created_at,o.customer,o.status,
-      case when exists(select 1 from invoices i where i.order_id=o.id and i.status='已开票') then '已开票'
+      case when o.invoice_confirmed=1 then '已开票'
+           when exists(select 1 from invoices i where i.order_id=o.id and i.status='已开票') then '部分开票'
            when exists(select 1 from shipments s where s.order_id=o.id) then '未开票' else '未发货' end inv,
       coalesce((select i.invoice_no from invoices i where i.order_id=o.id and i.invoice_no<>'' order by i.id desc limit 1),'') no,
       coalesce((select i.invoice_date from invoices i where i.order_id=o.id and i.invoice_date<>'' order by i.id desc limit 1),'') dt,

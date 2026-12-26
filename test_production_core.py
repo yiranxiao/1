@@ -1,6 +1,6 @@
 # Windows build trigger; test logic unchanged.
 # -*- coding: utf-8 -*-
-import tempfile, unittest
+import sqlite3, tempfile, unittest
 from pathlib import Path
 from production_core import (initialize, connect, create_order, material_requirements,
     set_production_order, complete_production, receive_purchase, shipment_progress, create_shipment,
@@ -103,6 +103,23 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(mark_order_invoiced(self.db,oid))
         with connect(self.db) as c:
             self.assertEqual(c.execute('select invoice_confirmed from orders where id=?',(oid,)).fetchone()[0],1)
+
+    def test_legacy_invoice_confirmation_migration(self):
+        legacy=str(Path(self.tmp.name)/'legacy.db')
+        c=sqlite3.connect(legacy)
+        c.executescript('''
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, code TEXT, customer TEXT, due_date TEXT,
+                status TEXT, priority INTEGER, note TEXT, created_at TEXT);
+            CREATE TABLE invoices (id INTEGER PRIMARY KEY, order_id INTEGER, invoice_no TEXT,
+                invoice_date TEXT, amount REAL, status TEXT, note TEXT);
+            INSERT INTO orders VALUES(1,'OLD-1','','','已完成',100,'','2026-01-01');
+            INSERT INTO invoices VALUES(1,1,'','2026-01-01',0,'已开票','用户手动标记已开票');
+        ''')
+        c.commit(); c.close()
+        initialize(legacy)
+        with connect(legacy) as db:
+            self.assertEqual(db.execute('select invoice_confirmed from orders where id=1').fetchone()[0],1)
+            self.assertEqual(db.execute('select count(*) from invoices where order_id=1').fetchone()[0],1)
 
     def test_connection_context_closes_database(self):
         connection=connect(self.db)

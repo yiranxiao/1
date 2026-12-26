@@ -61,10 +61,9 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(mark_order_invoiced(self.db,oid))
         self.assertFalse(mark_order_invoiced(self.db,oid))
         with connect(self.db) as c:
-            row=c.execute('select status,invoice_no,amount from invoices where order_id=?',(oid,)).fetchone()
-            self.assertEqual(row['status'],'已开票')
-            self.assertEqual(row['invoice_no'],'')
-            self.assertEqual(row['amount'],0)
+            row=c.execute('select invoice_confirmed from orders where id=?',(oid,)).fetchone()
+            self.assertEqual(row['invoice_confirmed'],1)
+            self.assertEqual(c.execute('select count(*) from invoices where order_id=?',(oid,)).fetchone()[0],0)
 
     def test_validation_and_production_transition(self):
         with self.assertRaises(ValueError): create_order(self.db,'EMPTY',[])
@@ -88,6 +87,22 @@ class CoreTests(unittest.TestCase):
             self.assertEqual([(r['material_id'],r['qty_per_unit']) for r in special_rows],[(2,3.0)])
             self.assertEqual([(r['material_id'],r['qty_per_unit']) for r in standard_rows],[(1,2.0)])
             self.assertEqual(c.execute("select qty_per_unit from bom_items where product_id=1").fetchone()[0],2)
+
+    def test_invoice_requires_shipment_and_allows_multiple_partial_records(self):
+        oid=create_order(self.db,'INV-PARTIAL',[{'product_id':1,'quantity':2}])
+        with self.assertRaises(ValueError):
+            create_invoice(self.db,oid,'INV-PRE','2026-12-27',20)
+        set_production_order(self.db,oid); complete_production(self.db,oid)
+        lid=shipment_progress(self.db,oid)[0]['order_line_id']
+        create_shipment(self.db,oid,{lid:1})
+        create_invoice(self.db,oid,'INV-A','2026-12-27',20)
+        create_invoice(self.db,oid,'INV-B','2026-12-27',30)
+        with connect(self.db) as c:
+            self.assertEqual(c.execute('select count(*) from invoices where order_id=?',(oid,)).fetchone()[0],2)
+            self.assertEqual(c.execute('select invoice_confirmed from orders where id=?',(oid,)).fetchone()[0],0)
+        self.assertTrue(mark_order_invoiced(self.db,oid))
+        with connect(self.db) as c:
+            self.assertEqual(c.execute('select invoice_confirmed from orders where id=?',(oid,)).fetchone()[0],1)
 
     def test_connection_context_closes_database(self):
         connection=connect(self.db)

@@ -1,0 +1,83 @@
+name: Build Windows Desktop EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "production_app.py"
+      - "production_core.py"
+      - "test_production_core.py"
+      - "business_manager.spec"
+      - "requirements-build.txt"
+      - ".github/workflows/build-windows.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python for build only
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        run: python -m pip install -r requirements-build.txt
+
+      - name: Run core business tests
+        run: python -m unittest -v test_production_core.py
+
+      - name: Build standalone EXE
+        run: python -m PyInstaller --noconfirm --clean business_manager.spec
+
+      - name: Verify executable
+        shell: pwsh
+        run: |
+          $exe = "dist/企业生产库存管理系统.exe"
+          if (!(Test-Path $exe)) { throw "EXE was not generated: $exe" }
+          $size = (Get-Item $exe).Length
+          if ($size -lt 1000000) { throw "EXE size looks unexpectedly small: $size bytes" }
+          Write-Host "EXE generated: $size bytes"
+
+      - name: Smoke test Windows executable
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "dist/企业生产库存管理系统.exe").Path
+          $proc = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 6
+          $proc.Refresh()
+          if ($proc.HasExited) { throw "Desktop app exited during startup smoke test (exit code $($proc.ExitCode))" }
+          Stop-Process -Id $proc.Id -Force
+
+      - name: Package portable release
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          Copy-Item "dist/企业生产库存管理系统.exe" "release/企业生产库存管理系统.exe"
+          @"
+          企业生产库存管理系统 - Windows 独立运行版
+
+          使用方法：解压后双击“企业生产库存管理系统.exe”。日常使用不需要安装 Python。
+          无需安装 Python、无需浏览器、无需登录账号、无需联网即可使用本机数据。
+
+          数据目录：%LOCALAPPDATA%\企业生产库存管理系统\
+          请定期在软件“数据备份”页面备份数据。
+          "@ | Set-Content "release/使用说明.txt" -Encoding UTF8
+          $hash = (Get-FileHash "release/企业生产库存管理系统.exe" -Algorithm SHA256).Hash
+          Set-Content "release/SHA256.txt" $hash -Encoding ASCII
+          Compress-Archive -Path release/* -DestinationPath "企业生产库存管理系统_Windows独立版.zip" -Force
+
+      - name: Publish downloadable GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows-desktop-v1.0.${{ github.run_number }}
+          name: 企业生产库存管理系统 Windows 独立版 v1.0.${{ github.run_number }}
+          prerelease: true
+          files: 企业生产库存管理系统_Windows独立版.zip
+          generate_release_notes: false

@@ -1,3 +1,4 @@
+# Windows build trigger; test logic unchanged.
 # -*- coding: utf-8 -*-
 import tempfile, unittest
 from pathlib import Path

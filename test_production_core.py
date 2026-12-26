@@ -3,7 +3,7 @@
 import sqlite3, tempfile, unittest
 from pathlib import Path
 from production_core import (initialize, connect, create_order, material_requirements,
-    set_production_order, complete_production, receive_purchase, shipment_progress, create_shipment,
+    set_production_order, complete_production, update_order, receive_purchase, shipment_progress, create_shipment,
     create_invoice, mark_order_invoiced, backup_database, restore_database)
 
 class CoreTests(unittest.TestCase):
@@ -145,6 +145,39 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(c.execute('select 1').fetchone()[0],1)
         with self.assertRaises(Exception):
             connection.execute('select 1')
+
+    def test_production_completion_deducts_materials_once(self):
+        oid=create_order(self.db,'CONSUME',[{'product_id':1,'quantity':3}])
+        set_production_order(self.db,oid)
+        complete_production(self.db,oid)
+        with connect(self.db) as c:
+            self.assertEqual(c.execute('select stock from materials where id=1').fetchone()[0],4)
+            self.assertEqual(c.execute('select quantity from production_consumption where order_id=?',(oid,)).fetchone()[0],6)
+        with self.assertRaises(ValueError): complete_production(self.db,oid)
+        with connect(self.db) as c:
+            self.assertEqual(c.execute('select stock from materials where id=1').fetchone()[0],4)
+
+    def test_production_completion_shortage_is_atomic(self):
+        oid=create_order(self.db,'SHORT',[{'product_id':1,'quantity':6}])
+        set_production_order(self.db,oid)
+        with self.assertRaisesRegex(ValueError,'库存不足'): complete_production(self.db,oid)
+        with connect(self.db) as c:
+            self.assertEqual(c.execute('select stock from materials where id=1').fetchone()[0],10)
+            self.assertEqual(c.execute('select status from orders where id=?',(oid,)).fetchone()[0],'生产中')
+            self.assertEqual(c.execute('select count(*) from production_consumption where order_id=?',(oid,)).fetchone()[0],0)
+
+    def test_update_order_refreshes_bom_snapshot_and_preserves_created_at(self):
+        oid=create_order(self.db,'EDIT',[{'product_id':1,'quantity':2}])
+        with connect(self.db) as c:
+            created=c.execute('select created_at from orders where id=?',(oid,)).fetchone()[0]
+        update_order(self.db,oid,'EDIT-2',[{'product_id':1,'quantity':4}],customer='客户B',priority=3)
+        with connect(self.db) as c:
+            row=c.execute('select code,customer,priority,created_at from orders where id=?',(oid,)).fetchone()
+            self.assertEqual((row['code'],row['customer'],row['priority'],row['created_at']),('EDIT-2','客户B',3,created))
+            self.assertEqual(c.execute('select quantity from order_lines where order_id=?',(oid,)).fetchone()[0],4)
+        self.assertEqual(material_requirements(self.db)['aggregate'][0]['total_required'],8)
+        set_production_order(self.db,oid);complete_production(self.db,oid)
+        with self.assertRaisesRegex(ValueError,'生产完成'): update_order(self.db,oid,'BAD',[{'product_id':1,'quantity':1}])
 
     def test_purchase_over_receipt_and_bad_restore(self):
         with connect(self.db) as c:

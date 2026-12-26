@@ -20,7 +20,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="企业生产库存管理系统",
+    name="格物生产库存管理系统",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

@@ -126,7 +126,7 @@ class CoreTests(unittest.TestCase):
         create_order(self.db,'QUEUE-B',[{'product_id':1,'quantity':4}],priority=2)
         with connect(self.db) as c:
             purchase=c.execute("insert into purchases(code,status) values('PO-TRANSIT','待到货')").lastrowid
-            line=c.execute('insert into purchase_lines(purchase_id,material_id,qty_ordered,qty_received) values(?,?,?,?)',(purchase,1,0)).lastrowid
+            line=c.execute('insert into purchase_lines(purchase_id,material_id,qty_ordered,qty_received) values(?,?,?,?)',(purchase,1,5,0)).lastrowid
         receive_purchase(self.db,line,2)
         data=material_requirements(self.db)
         aggregate=data['aggregate'][0]

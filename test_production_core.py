@@ -33,7 +33,7 @@ class CoreTests(unittest.TestCase):
             p=c.execute("insert into purchases(code) values('PO1')").lastrowid
             line=c.execute('insert into purchase_lines(purchase_id,material_id,qty_ordered) values(?,?,?)',(p,1,6)).lastrowid
         receive_purchase(self.db,line,2)
-        with connect(self.db) as c: self.assertEqual(c.execute('select stock from materials where id=1').fetchone()[0],12)
+        with connect(self.db) as c: self.assertEqual(c.execute('select stock from materials where id=1').fetchone()[0],12) # 收货后库存
         progress=shipment_progress(self.db,oid); lid=progress[0]['order_line_id']
         with self.assertRaises(ValueError): create_shipment(self.db,oid,{lid:1})
         set_production_order(self.db,oid); complete_production(self.db,oid)
@@ -42,11 +42,12 @@ class CoreTests(unittest.TestCase):
         with self.assertRaises(ValueError): create_shipment(self.db,oid,{lid:4})
         create_shipment(self.db,oid,{lid:3})
         with connect(self.db) as c: self.assertEqual(c.execute('select status from orders where id=?',(oid,)).fetchone()[0],'已完成')
+        with connect(self.db) as c: self.assertEqual(c.execute('select stock from materials where id=1').fetchone()[0],2) # 生产完成扣除 5*2 kg
         create_invoice(self.db,oid,'INV-1','2026-12-27',100)
         backup=str(Path(self.tmp.name)/'backup.db'); backup_database(self.db,backup)
         with connect(self.db) as c: c.execute("update materials set stock=0 where id=1")
         restore_database(self.db,backup)
-        with connect(self.db) as c: self.assertEqual(c.execute('select stock from materials where id=1').fetchone()[0],12)
+        with connect(self.db) as c: self.assertEqual(c.execute('select stock from materials where id=1').fetchone()[0],2)
 
     def test_manual_invoice_status_requires_shipment(self):
         oid=create_order(self.db,'INV-MANUAL',[{'product_id':1,'quantity':2}])

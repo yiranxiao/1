@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""企业生产与库存管理系统 - 第二阶段桌面操作界面"""
+"""格物生产库存管理系统 - 第二阶段桌面操作界面"""
 import os, sys, logging, traceback, tkinter as tk, math
 from tkinter import ttk, messagebox, simpledialog, filedialog
 from datetime import datetime
@@ -8,7 +8,7 @@ from production_core import initialize, connect, create_order, update_order, mat
 # 正式 EXE 将业务数据和运行日志放在用户可写目录，不写入程序安装目录。
 if getattr(sys, 'frozen', False):
     USER_ROOT = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
-    DATA = os.path.join(USER_ROOT, '企业生产库存管理系统')
+    DATA = os.path.join(USER_ROOT, '格物生产库存管理系统')
 else:
     DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data_v2')
 os.makedirs(DATA, exist_ok=True)
@@ -45,9 +45,9 @@ class App(tk.Tk):
  def __init__(self):
   super().__init__()
   self.report_callback_exception = self._report_callback_exception
-  self.title('企业生产与库存管理系统'); self.geometry('1180x760'); self.minsize(980,620)
+  self.title('格物生产库存管理系统'); self.geometry('1180x760'); self.minsize(980,620)
   s=ttk.Style(self); s.theme_use('clam'); s.configure('Treeview',rowheight=27,font=('Microsoft YaHei UI',9)); s.configure('Treeview.Heading',font=('Microsoft YaHei UI',9,'bold'))
-  head=tk.Frame(self,bg='#17243a',height=62); head.pack(fill='x'); tk.Label(head,text='企业生产与库存管理系统',bg='#17243a',fg='white',font=('Microsoft YaHei UI',17,'bold')).pack(side='left',padx=22,pady=14)
+  head=tk.Frame(self,bg='#17243a',height=62); head.pack(fill='x'); tk.Label(head,text='格物生产库存管理系统',bg='#17243a',fg='white',font=('Microsoft YaHei UI',17,'bold')).pack(side='left',padx=22,pady=14)
   self.nb=ttk.Notebook(self); self.nb.pack(fill='both',expand=True,padx=12,pady=10)
   self.tabs={}
   for name,fn in [('经营总览',self.dashboard),('原材料',self.materials),('产品与BOM',self.products),('生产订单',self.orders),('物料需求',self.requirements),('采购管理',self.purchases),('发货与开票',self.shipping),('数据备份',self.backups)]:

@@ -121,6 +121,24 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(db.execute('select invoice_confirmed from orders where id=1').fetchone()[0],1)
             self.assertEqual(db.execute('select count(*) from invoices where order_id=1').fetchone()[0],1)
 
+    def test_aggregated_orders_share_stock_and_pending_purchase(self):
+        create_order(self.db,'QUEUE-A',[{'product_id':1,'quantity':4}],priority=1)
+        create_order(self.db,'QUEUE-B',[{'product_id':1,'quantity':4}],priority=2)
+        with connect(self.db) as c:
+            purchase=c.execute("insert into purchases(code,status) values('PO-TRANSIT','待到货')").lastrowid
+            line=c.execute('insert into purchase_lines(purchase_id,material_id,qty_ordered,qty_received) values(?,?,?,?)',(purchase,1,0)).lastrowid
+        receive_purchase(self.db,line,2)
+        data=material_requirements(self.db)
+        aggregate=data['aggregate'][0]
+        self.assertEqual(aggregate['total_required'],16)
+        self.assertEqual(aggregate['stock'],12)
+        self.assertEqual(aggregate['inbound'],3)
+        self.assertEqual(aggregate['purchase_suggestion'],3)
+        self.assertEqual(data['orders'][0]['order_code'],'QUEUE-A')
+        self.assertEqual(data['orders'][0]['materials'][0]['covered_by_stock'],8)
+        self.assertEqual(data['orders'][1]['materials'][0]['covered_by_stock'],4)
+        self.assertEqual(data['orders'][1]['materials'][0]['shortage'],4)
+
     def test_connection_context_closes_database(self):
         connection=connect(self.db)
         with connection as c:

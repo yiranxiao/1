@@ -3,7 +3,7 @@
 import os, sys, logging, traceback, tkinter as tk, math
 from tkinter import ttk, messagebox, simpledialog, filedialog
 from datetime import datetime
-from production_core import initialize, connect, create_order, material_requirements, set_production_order, complete_production, receive_purchase, shipment_progress, create_shipment, create_invoice, mark_order_invoiced, backup_database, restore_database
+from production_core import initialize, connect, create_order, update_order, material_requirements, set_production_order, complete_production, receive_purchase, shipment_progress, create_shipment, create_invoice, mark_order_invoiced, backup_database, restore_database
 
 # 正式 EXE 将业务数据和运行日志放在用户可写目录，不写入程序安装目录。
 if getattr(sys, 'frozen', False):
@@ -208,42 +208,82 @@ class App(tk.Tk):
   bar,t=self.table('生产订单',('code','created','customer','due_date','status','priority'),('订单编号','创建时间','客户','交期','生产状态','优先级'),[165,155,150,115,120,85])
   with connect(DB) as c:
    for r in c.execute('select * from orders order by case status when \'生产中\' then 0 else 1 end,priority,created_at'):t.insert('','end',iid=str(r['id']),values=(r['code'],r['created_at'],r['customer'],r['due_date'],r['status'],r['priority']))
-  self.buttons(bar,[('新建订单',self.order_new),('设为正在生产',lambda:self.order_start(t)),('标记生产完成',lambda:self.order_complete(t)),('刷新',self.orders)])
- def order_new(self):
+  self.buttons(bar,[('新建订单',self.order_new),('修改订单',lambda:self.order_new(t.selection()[0] if t.selection() else None)),('设为正在生产',lambda:self.order_start(t)),('标记生产完成',lambda:self.order_complete(t)),('刷新',self.orders)])
+ def order_new(self,order_id=None):
+  existing=None; old_lines=[]
   with connect(DB) as c:
+   if order_id is not None:
+    existing=c.execute('select * from orders where id=?',(int(order_id),)).fetchone()
+    if not existing:return messagebox.showerror('错误','订单不存在')
+    if existing['status'] not in ('待生产','生产中'):
+     return messagebox.showwarning('不能修改','已生产完成或已结束的订单不能直接修改。')
+    if c.execute('select 1 from shipments where order_id=?',(int(order_id),)).fetchone() or c.execute('select 1 from production_consumption where order_id=?',(int(order_id),)).fetchone():
+     return messagebox.showwarning('不能修改','该订单已有发货或原材料扣料记录，不能直接修改。')
+    old_lines=c.execute('''select l.*,s.material_id,s.qty_per_unit,s.material_code_snapshot,s.material_name_snapshot,s.spec_snapshot,s.unit_snapshot
+      from order_lines l left join order_bom_snapshot s on s.order_line_id=l.id
+      where l.order_id=? order by l.id,s.id''',(int(order_id),)).fetchall()
    products=c.execute('select * from products where active=1 order by code').fetchall()
    mats=c.execute('select * from materials where active=1 order by code').fetchall()
   if not products:return messagebox.showwarning('提示','请先建立产品')
-  d=tk.Toplevel(self);d.title('新建生产订单');d.geometry('900x760');d.transient(self);d.grab_set()
+  d=tk.Toplevel(self);d.title('修改生产订单' if existing else '新建生产订单');d.geometry('900x760');d.transient(self);d.grab_set()
   fields={}
-  for lab,key,default in [('订单编号','code','ORD-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f')),('客户','customer',''),('交货日期','due_date',''),('优先级（数字越小越优先）','priority','100')]:
-   ttk.Label(d,text=lab).pack(anchor='w',padx=16,pady=(7,1));e=ttk.Entry(d);e.pack(fill='x',padx=16);e.insert(0,default);fields[key]=e
+  defaults={'code':existing['code'] if existing else 'ORD-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f'),
+   'customer':existing['customer'] if existing else '', 'due_date':existing['due_date'] if existing else '',
+   'priority':str(existing['priority']) if existing else '100','note':existing['note'] if existing else ''}
+  for lab,key in [('订单编号','code'),('客户','customer'),('交货日期','due_date'),('优先级（数字越小越优先）','priority'),('备注','note')]:
+   ttk.Label(d,text=lab).pack(anchor='w',padx=16,pady=(7,1));e=ttk.Entry(d);e.pack(fill='x',padx=16);e.insert(0,defaults[key]);fields[key]=e
   ttk.Label(d,text='填写产品数量。特殊订单可添加专属材料及单件用量；不添加时自动采用标准 BOM。').pack(anchor='w',padx=16,pady=10)
   canvas=tk.Canvas(d);inner=ttk.Frame(canvas);sb=ttk.Scrollbar(d,command=canvas.yview);canvas.configure(yscrollcommand=sb.set);sb.pack(side='right',fill='y');canvas.pack(fill='both',expand=True);canvas.create_window((0,0),window=inner,anchor='nw')
   opts=[f"{m['code']} | {m['name']} | {m['spec'] or '无规格'} | {m['unit']}" for m in mats]
   by_opt={v:m for v,m in zip(opts,mats)}
+  old_by_product={}
+  for r in old_lines:
+   pid=int(r['product_id'])
+   item=old_by_product.setdefault(pid,{'quantity':0.0,'bom':{}})
+   item['quantity']+=float(r['quantity'])
+   if r['material_id'] is not None:item['bom'][int(r['material_id'])]=float(r['qty_per_unit'])
   rows=[]
   for p in products:
    box=ttk.LabelFrame(inner,text=p['code']+' '+p['name']);box.pack(fill='x',padx=12,pady=5)
    line=ttk.Frame(box);line.pack(fill='x',padx=8,pady=5);ttk.Label(line,text='产品数量').pack(side='left')
-   q=ttk.Entry(line,width=12);q.insert(0,'0');q.pack(side='left',padx=5)
+   q=ttk.Entry(line,width=12);q.insert(0,str(old_by_product.get(int(p['id']),{}).get('quantity',0)));q.pack(side='left',padx=5)
    bom_area=ttk.Frame(box);bom_area.pack(fill='x',padx=8,pady=4)
    special_rows=[]
+   old_bom=old_by_product.get(int(p['id']),{}).get('bom')
+   if old_bom:
+    with connect(DB) as c:
+     standard={int(x['material_id']):float(x['qty_per_unit']) for x in c.execute('select material_id,qty_per_unit from bom_items where product_id=?',(p['id'],)).fetchall()}
+    if old_bom!=standard:
+     def add_existing_special(mid,per,area=bom_area,bucket=special_rows):
+      r=ttk.Frame(area);r.pack(fill='x',pady=3)
+      cb=ttk.Combobox(r,state='readonly',values=opts,width=55);cb.pack(side='left',padx=4)
+      unit=ttk.Label(r,text='单位：-');unit.pack(side='left',padx=5)
+      amount=ttk.Entry(r,width=12);amount.insert(0,str(per));amount.pack(side='left',padx=5)
+      ttk.Label(r,text='单件用量').pack(side='left')
+      m=next((x for x in mats if int(x['id'])==mid),None)
+      if m:
+       cb.set(next((v for v,x in by_opt.items() if int(x['id'])==mid),''));unit.config(text='单位：'+m['unit'])
+      def selected(_=None):
+       chosen=by_opt.get(cb.get());unit.config(text='单位：'+chosen['unit'] if chosen else '单位：-')
+      cb.bind('<<ComboboxSelected>>',selected)
+      def remove():
+       r.destroy()
+       if (cb,amount) in bucket:bucket.remove((cb,amount))
+      ttk.Button(r,text='删除',command=remove).pack(side='left',padx=5);bucket.append((cb,amount))
+     for mid,per in old_bom.items():add_existing_special(mid,per)
    def add_special(area=bom_area,bucket=special_rows):
     if not opts:return messagebox.showwarning('提示','请先在原材料管理中新增原材料',parent=d)
-    r=ttk.Frame(area);r.pack(fill='x',pady=3)
+    r=tk.Frame(area);r.pack(fill='x',pady=3)
     cb=ttk.Combobox(r,state='readonly',values=opts,width=55);cb.pack(side='left',padx=4)
     unit=ttk.Label(r,text='单位：-');unit.pack(side='left',padx=5)
-    amount=ttk.Entry(r,width=12);amount.pack(side='left',padx=5)
-    ttk.Label(r,text='单件用量').pack(side='left')
+    amount=ttk.Entry(r,width=12);amount.pack(side='left',padx=5);ttk.Label(r,text='单件用量').pack(side='left')
     def selected(_=None):
      m=by_opt.get(cb.get());unit.config(text='单位：'+m['unit'] if m else '单位：-')
     cb.bind('<<ComboboxSelected>>',selected)
     def remove():
      r.destroy()
      if (cb,amount) in bucket:bucket.remove((cb,amount))
-    ttk.Button(r,text='删除',command=remove).pack(side='left',padx=5)
-    bucket.append((cb,amount))
+    ttk.Button(r,text='删除',command=remove).pack(side='left',padx=5);bucket.append((cb,amount))
    ttk.Button(box,text='添加特殊订单材料（覆盖标准 BOM）',command=add_special).pack(anchor='w',padx=8,pady=3)
    rows.append((p['id'],q,special_rows))
   inner.bind('<Configure>',lambda ev:canvas.configure(scrollregion=canvas.bbox('all')))
@@ -269,10 +309,12 @@ class App(tk.Tk):
        if not override:raise ValueError('特殊 BOM 至少需要一种材料；如使用标准 BOM，请删除特殊材料行')
       lines.append({'product_id':pid,'quantity':qty,'bom_override':override})
     if not lines:raise ValueError('至少填写一种产品数量')
-    create_order(DB,fields['code'].get().strip(),lines,fields['customer'].get().strip(),fields['due_date'].get().strip(),int(fields['priority'].get() or 100))
-    d.destroy();self.orders();messagebox.showinfo('完成','订单已创建，并保存了当时的 BOM 快照。')
-   except Exception as x:messagebox.showerror('创建失败',str(x),parent=d)
-  ttk.Button(d,text='创建订单',command=save).pack(pady=10)
+    args=(fields['code'].get().strip(),lines,fields['customer'].get().strip(),fields['due_date'].get().strip(),int(fields['priority'].get() or 100),fields['note'].get().strip())
+    if existing:update_order(DB,int(order_id),*args)
+    else:create_order(DB,*args)
+    d.destroy();self.orders();messagebox.showinfo('完成','订单修改已保存，物料需求已按新订单重新计算。' if existing else '订单已创建，并保存了当时的 BOM 快照。')
+   except Exception as x:messagebox.showerror('保存失败' if existing else '创建失败',str(x),parent=d)
+  ttk.Button(d,text='保存修改' if existing else '创建订单',command=save).pack(pady=10)
  def order_start(self,t):
   if not t.selection():return messagebox.showinfo('提示','请选择订单')
   try:set_production_order(DB,int(t.selection()[0]));self.orders()

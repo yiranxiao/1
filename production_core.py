@@ -54,6 +54,12 @@ CREATE TABLE IF NOT EXISTS invoices (
 CREATE INDEX IF NOT EXISTS idx_orders_status_priority ON orders(status,priority,created_at);
 CREATE INDEX IF NOT EXISTS idx_snapshot_line ON order_bom_snapshot(order_line_id);
 CREATE INDEX IF NOT EXISTS idx_purchase_line_material ON purchase_lines(material_id);
+CREATE TABLE IF NOT EXISTS production_consumption (
+ id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id),
+ material_id INTEGER NOT NULL REFERENCES materials(id),
+ quantity REAL NOT NULL CHECK(quantity>0), consumed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(order_id,material_id));
+
 """
 
 
@@ -122,6 +128,48 @@ def create_order(path, code, lines, customer='', due_date='', priority=100, note
         return oid
 
 
+
+def update_order(path, order_id, code, lines, customer='', due_date='', priority=100, note=''):
+    """修改尚未扣料、未发货的订单；重建订单行及 BOM 快照。"""
+    if not str(code).strip(): raise ValueError('订单编号不能为空')
+    if not lines: raise ValueError('订单至少需要一个产品')
+    with connect(path) as c:
+        order=c.execute('SELECT status FROM orders WHERE id=?',(order_id,)).fetchone()
+        if not order: raise ValueError('订单不存在')
+        if order['status'] not in ('待生产','生产中'): raise ValueError('订单已生产完成或已结束，不能直接修改；请先处理库存及发货记录')
+        if c.execute('SELECT 1 FROM production_consumption WHERE order_id=?',(order_id,)).fetchone():
+            raise ValueError('该订单已有原材料扣料记录，不能直接修改')
+        if c.execute('SELECT 1 FROM shipments WHERE order_id=?',(order_id,)).fetchone():
+            raise ValueError('该订单已有发货记录，不能直接修改')
+        c.execute('UPDATE orders SET code=?,customer=?,due_date=?,priority=?,note=? WHERE id=?',
+                  (code,customer,due_date,int(priority),note,order_id))
+        c.execute('DELETE FROM order_lines WHERE order_id=?',(order_id,))
+        for line in lines:
+            p=c.execute('SELECT code,name FROM products WHERE id=? AND active=1',(line['product_id'],)).fetchone()
+            if not p: raise ValueError(f"产品不存在或已停用：{line['product_id']}")
+            qty=float(line['quantity'])
+            if not math.isfinite(qty) or qty<=0: raise ValueError('产品数量必须是大于 0 的有效数字')
+            cur=c.execute('INSERT INTO order_lines(order_id,product_id,product_code_snapshot,product_name_snapshot,quantity) VALUES(?,?,?,?,?)',
+                          (order_id,line['product_id'],p['code'],p['name'],qty))
+            lid=cur.lastrowid
+            override=line.get('bom_override')
+            if override is None:
+                rows=c.execute('SELECT b.material_id,b.qty_per_unit,m.code,m.name,m.spec,m.unit FROM bom_items b JOIN materials m ON m.id=b.material_id WHERE b.product_id=? AND m.active=1',(line['product_id'],)).fetchall()
+                bom=[(r['material_id'],r['code'],r['name'],r['spec'],r['unit'],r['qty_per_unit']) for r in rows]
+            else:
+                bom=[]
+                for mid,per in override.items():
+                    m=c.execute('SELECT code,name,spec,unit FROM materials WHERE id=? AND active=1',(int(mid),)).fetchone()
+                    if not m: raise ValueError(f'特殊 BOM 中的原材料不存在或已停用：{mid}')
+                    per=float(per)
+                    if not math.isfinite(per) or per<=0: raise ValueError('BOM 单件用量必须是大于 0 的有效数字')
+                    bom.append((int(mid),m['code'],m['name'],m['spec'],m['unit'],per))
+            if not bom: raise ValueError(f"产品 {p['name']} 没有 BOM，请先维护标准 BOM 或填写订单特殊用料")
+            c.executemany('INSERT INTO order_bom_snapshot(order_line_id,material_id,material_code_snapshot,material_name_snapshot,spec_snapshot,unit_snapshot,qty_per_unit) VALUES(?,?,?,?,?,?,?)',
+                          [(lid,*b) for b in bom])
+    return order_id
+
+
 def material_requirements(path):
     """返回各未完成订单需求、优先级分配后的逐单缺口，以及全订单合并采购建议。"""
     with connect(path) as c:
@@ -157,11 +205,30 @@ def set_production_order(path, order_id):
 
 
 def complete_production(path, order_id):
-    """将唯一正在生产的订单标记为生产完成；不自动扣减库存。"""
+    """生产完成时按订单 BOM 快照一次性扣减原材料，并记录扣料流水。"""
     with connect(path) as c:
         row=c.execute('SELECT status FROM orders WHERE id=?',(order_id,)).fetchone()
         if not row: raise ValueError('订单不存在')
         if row['status']!='生产中': raise ValueError('只有正在生产的订单可以标记为生产完成')
+        if c.execute('SELECT 1 FROM production_consumption WHERE order_id=?',(order_id,)).fetchone():
+            raise ValueError('该订单已经扣过原材料，不能重复扣料')
+        requirements=c.execute('''SELECT s.material_id,s.material_code_snapshot,s.material_name_snapshot,
+            s.unit_snapshot,SUM(s.qty_per_unit*l.quantity) quantity
+            FROM order_lines l JOIN order_bom_snapshot s ON s.order_line_id=l.id
+            WHERE l.order_id=? GROUP BY s.material_id,s.material_code_snapshot,s.material_name_snapshot,s.unit_snapshot''',(order_id,)).fetchall()
+        if not requirements: raise ValueError('订单没有有效的 BOM 用料，无法完成生产')
+        shortages=[]
+        for item in requirements:
+            stock=c.execute('SELECT stock FROM materials WHERE id=?',(item['material_id'],)).fetchone()
+            available=float(stock['stock']) if stock else 0
+            if available+1e-9<float(item['quantity']):
+                shortages.append(f"{item['material_name_snapshot']}（{item['material_code_snapshot']}）：需要 {item['quantity']:g} {item['unit_snapshot']}，库存 {available:g}")
+        if shortages:
+            raise ValueError('原材料库存不足，未扣减任何库存：\\n'+'\\n'.join(shortages))
+        for item in requirements:
+            q=float(item['quantity'])
+            c.execute('UPDATE materials SET stock=stock-? WHERE id=?',(q,item['material_id']))
+            c.execute('INSERT INTO production_consumption(order_id,material_id,quantity) VALUES(?,?,?)',(order_id,item['material_id'],q))
         c.execute("UPDATE orders SET status='生产完成' WHERE id=?",(order_id,))
 
 

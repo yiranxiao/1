@@ -222,7 +222,7 @@ class App(tk.Tk):
     old_lines=c.execute('''select l.*,s.material_id,s.qty_per_unit,s.material_code_snapshot,s.material_name_snapshot,s.spec_snapshot,s.unit_snapshot
       from order_lines l left join order_bom_snapshot s on s.order_line_id=l.id
       where l.order_id=? order by l.id,s.id''',(int(order_id),)).fetchall()
-   products=c.execute('select * from products where active=1 order by code').fetchall()
+   products=c.execute('select * from products where active=1 OR id IN (SELECT product_id FROM order_lines WHERE order_id=?) order by code',(int(order_id) if order_id is not None else -1,)).fetchall()
    mats=c.execute('select * from materials where active=1 order by code').fetchall()
   if not products:return messagebox.showwarning('提示','请先建立产品')
   d=tk.Toplevel(self);d.title('修改生产订单' if existing else '新建生产订单');d.geometry('900x760');d.transient(self);d.grab_set()
@@ -236,11 +236,12 @@ class App(tk.Tk):
   canvas=tk.Canvas(d);inner=ttk.Frame(canvas);sb=ttk.Scrollbar(d,command=canvas.yview);canvas.configure(yscrollcommand=sb.set);sb.pack(side='right',fill='y');canvas.pack(fill='both',expand=True);canvas.create_window((0,0),window=inner,anchor='nw')
   opts=[f"{m['code']} | {m['name']} | {m['spec'] or '无规格'} | {m['unit']}" for m in mats]
   by_opt={v:m for v,m in zip(opts,mats)}
-  old_by_product={}
+  old_by_product={}; counted_lines=set()
   for r in old_lines:
    pid=int(r['product_id'])
    item=old_by_product.setdefault(pid,{'quantity':0.0,'bom':{}})
-   item['quantity']+=float(r['quantity'])
+   if int(r['id']) not in counted_lines:
+    item['quantity']+=float(r['quantity']);counted_lines.add(int(r['id']))
    if r['material_id'] is not None:item['bom'][int(r['material_id'])]=float(r['qty_per_unit'])
   rows=[]
   for p in products:
